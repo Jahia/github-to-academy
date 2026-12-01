@@ -25447,7 +25447,7 @@ const isPathNotFound = (error$2) => error$2 instanceof Error && error$2.message.
 */
 const MANAGED_MARKER = "githubToAcademyManaged";
 /** Inserts or updates a node. */
-const upsertNode = async (client, { path: path$7, type: type$1, properties: rawProperties, language, publish: publish$1, overwrite = false }) => {
+const upsertNode = async (client, { path: path$7, type: type$1, mixins = [], properties: rawProperties, language, publish: publish$1, overwrite = false }) => {
 	const { data, error: error$2 } = await client.query(t(`
       query ($path: String!, $marker: String!, $language: String!) {
         jcr {
@@ -25473,16 +25473,19 @@ const upsertNode = async (client, { path: path$7, type: type$1, properties: rawP
           $name: String!
           $path: String!
           $type: String!
+          $mixins: [String!]!
           $properties: [InputJCRProperty!]!
           $publish: Boolean!
           $language: String!
         ) {
           jcr {
+            # addNode applies the mixins before it sets the properties, so a
+            # property defined by a mixin can be set in this same call
             addNode(
               parentPathOrId: $parent
               name: $name
               primaryNodeType: $type
-              mixins: ["jmix:unstructured"]
+              mixins: $mixins
               properties: $properties
             ) {
               __typename
@@ -25499,6 +25502,7 @@ const upsertNode = async (client, { path: path$7, type: type$1, properties: rawP
 			name: basename(path$7),
 			path: path$7,
 			type: type$1,
+			mixins: [...new Set(["jmix:unstructured", ...mixins])],
 			properties: prepareProperties({
 				...rawProperties,
 				[MANAGED_MARKER]: "true"
@@ -25528,10 +25532,22 @@ const upsertNode = async (client, { path: path$7, type: type$1, properties: rawP
 		const { error: error$3 } = await client.mutation(t(`
         mutation (
           $path: String!
+          $mixins: [String!]!
+          $hasMixins: Boolean!
           $properties: [InputJCRProperty!]!
           $publish: Boolean!
           $language: String!
         ) {
+          # Root mutation fields run in order, so the mixins are in place before
+          # the properties they define are set. Adding a mixin the node already
+          # has is a no-op, which keeps a re-push idempotent. Skipped entirely
+          # when there are none, so content that sets no mixins neither depends
+          # on this field nor pays for an extra write.
+          mixins: jcr @include(if: $hasMixins) {
+            mutateNode(pathOrId: $path) {
+              addMixins(mixins: $mixins)
+            }
+          }
           jcr {
             mutateNode(pathOrId: $path) {
               setPropertiesBatch(properties: $properties) {
@@ -25547,6 +25563,8 @@ const upsertNode = async (client, { path: path$7, type: type$1, properties: rawP
         }
       `), {
 			path: path$7,
+			mixins,
+			hasMixins: mixins.length > 0,
 			properties: prepareProperties(isManaged ? rawProperties : {
 				...rawProperties,
 				[MANAGED_MARKER]: "true"
@@ -25628,14 +25646,76 @@ const ensureFirstChild = async (client, { parent, name: name$1 }) => {
 	});
 	if (result.error) throw result.error;
 };
+/** JCR property types, as the `JCRPropertyType` GraphQL enum spells them. */
+const PROPERTY_TYPES = new Set([
+	"BOOLEAN",
+	"DATE",
+	"DECIMAL",
+	"LONG",
+	"DOUBLE",
+	"BINARY",
+	"NAME",
+	"PATH",
+	"REFERENCE",
+	"STRING",
+	"UNDEFINED",
+	"URI",
+	"WEAKREFERENCE"
+]);
+const isExplicitProperty = (value$2) => typeof value$2 === "object" && value$2 !== null && !Array.isArray(value$2) && !(value$2 instanceof Date) && "type" in value$2;
+/** The JCR type a bare frontmatter scalar maps onto. */
+const inferType = (name$1, value$2) => {
+	if (typeof value$2 === "string") return "STRING";
+	if (typeof value$2 === "boolean") return "BOOLEAN";
+	if (value$2 instanceof Date && !Number.isNaN(value$2.getTime())) return "DATE";
+	if (typeof value$2 === "number") throw new Error(`Property "${name$1}" is a bare number, which YAML has already rewritten (it parsed as ${value$2}). Quote it to keep the text as written, or use the explicit form {type: LONG, value: ...} to store it as a number.`);
+	throw new Error(`Property "${name$1}" has a value of an unsupported type. Use a string, a boolean, a date, an array of those, or the explicit form {type: ..., value: ...}. Received: ${JSON.stringify(value$2) ?? typeof value$2}.`);
+};
+/**
+* Every JCR value travels as a string; `type` tells Jahia how to read it back.
+* Dates go as ISO-8601, which is what the JCR value factory expects.
+*/
+const toValue = (name$1, value$2) => {
+	inferType(name$1, value$2);
+	return value$2 instanceof Date ? value$2.toISOString() : String(value$2);
+};
+/**
+* Same, but for the explicit form, where a number is the author's stated intent
+* rather than something YAML decided on their behalf.
+*/
+const toExplicitValue = (name$1, value$2) => typeof value$2 === "number" && Number.isFinite(value$2) ? String(value$2) : toValue(name$1, value$2);
 /** Transforms a POJO (`{name: "value"}`) into the right GraphQL input object. */
 const prepareProperties = (props, language) => Object.entries(props).map(([name$1, value$2]) => {
-	if (typeof value$2 !== "string") throw new Error(`Property "${name$1}" must be a string.`);
+	if (isExplicitProperty(value$2)) {
+		const { type: type$1, option: option$1, value: single, values: multiple } = value$2;
+		if (!PROPERTY_TYPES.has(type$1)) throw new Error(`Property "${name$1}" has an unknown type "${type$1}". Expected one of: ${[...PROPERTY_TYPES].join(", ")}.`);
+		if (single === void 0 === (multiple === void 0)) throw new Error(`Property "${name$1}" needs exactly one of "value" or "values".`);
+		if (multiple !== void 0 && !Array.isArray(multiple)) throw new Error(`Property "${name$1}" has a "values" that is not an array.`);
+		return {
+			name: name$1,
+			language,
+			type: type$1,
+			...option$1 == null ? {} : { option: option$1 },
+			...multiple === void 0 ? { value: toExplicitValue(name$1, single) } : { values: multiple.map((item) => toExplicitValue(name$1, item)) }
+		};
+	}
+	if (Array.isArray(value$2)) {
+		const type$1 = value$2.length === 0 ? "STRING" : inferType(name$1, value$2[0]);
+		return {
+			name: name$1,
+			language,
+			type: type$1,
+			values: value$2.map((item) => {
+				if (inferType(name$1, item) !== type$1) throw new Error(`Property "${name$1}" mixes value types in the same array. A multivalued JCR property has one type; use the explicit form {type: ..., values: [...]} to choose it.`);
+				return toValue(name$1, item);
+			})
+		};
+	}
 	return {
 		name: name$1,
-		value: value$2,
+		value: toValue(name$1, value$2),
 		language,
-		type: "STRING"
+		type: inferType(name$1, value$2)
 	};
 });
 
@@ -64922,17 +65002,20 @@ const MAX_PASSES = 3;
 const ContentSchema = object({ content: looseObject({
 	$path: string$7(),
 	$type: string$7().default("jacademy:textContent"),
+	$mixins: array(string$7()).default([]),
 	$body: string$7().default("textContent")
 }) });
 /** Schema to parse the frontmatter in page and content node mode. */
 const PageAndContentSchema = object({
 	page: looseObject({
 		$path: string$7(),
-		$type: string$7().default("jnt:page")
+		$type: string$7().default("jnt:page"),
+		$mixins: array(string$7()).default([])
 	}),
 	content: looseObject({
 		$subpath: string$7(),
 		$type: string$7().default("jacademy:textContent"),
+		$mixins: array(string$7()).default([]),
 		$body: string$7().default("textContent")
 	})
 });
@@ -64974,10 +65057,11 @@ try {
 		const frontmatter$1 = FrontmatterSchema.parse(output.data.matter);
 		const { language, publish: publish$1, overwrite, content: content$2 } = frontmatter$1;
 		if ("page" in frontmatter$1) {
-			const { $path: $path$1, $type: $type$1,...properties$1 } = frontmatter$1.page;
+			const { $path: $path$1, $type: $type$1, $mixins: $mixins$1,...properties$1 } = frontmatter$1.page;
 			await upsertNode(client, {
 				path: $path$1,
 				type: $type$1,
+				mixins: $mixins$1,
 				properties: properties$1,
 				language,
 				publish: publish$1,
@@ -65008,10 +65092,11 @@ try {
 			}, { shouldRetry: isPathNotFound });
 		}
 		const path$7 = "page" in frontmatter$1 ? resolve(frontmatter$1.page.$path, frontmatter$1.content.$subpath) : frontmatter$1.content.$path;
-		const { $path, $subpath, $type, $body,...properties } = content$2;
+		const { $path, $subpath, $type, $mixins, $body,...properties } = content$2;
 		await upsertNode(client, {
 			path: path$7,
 			type: $type,
+			mixins: $mixins,
 			properties: {
 				...properties,
 				[$body]: html$8
