@@ -227,6 +227,13 @@ push the action is their last contributor again, so the flag can be removed.
 
 New nodes are always created.
 
+### Documents pushed without publication
+
+A document with `publish: false` (or every document, when the `publish` input is `'false'`) is
+pushed to the edit workspace only, and waits for an editor to publish it. Its line in the log ends
+with `📝 Needs publishing in the Academy`, and the run's summary page lists these documents with a
+link to open each one in jContent, on the server set in `graphql-endpoint`.
+
 ### Additional markdown transformations
 
 All standard markdown syntax is supported, [with some additional features added to better support the academy.](./src/markdown.ts)

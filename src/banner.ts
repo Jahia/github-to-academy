@@ -21,7 +21,7 @@ export const githubBannerHtml = (file: string) => {
 };
 
 /** Escapes a value for use in HTML text and attribute contexts. */
-const escapeHtml = (value: string) =>
+export const escapeHtml = (value: string) =>
   value
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -29,4 +29,4 @@ const escapeHtml = (value: string) =>
     .replaceAll('"', '&quot;');
 
 /** URL-encodes a path (branch name, file path) segment by segment. */
-const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+export const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');

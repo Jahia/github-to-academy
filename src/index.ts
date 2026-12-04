@@ -17,6 +17,7 @@ import {
 import { githubBannerHtml } from './banner.ts';
 import { isAcademyFrontmatter } from './frontmatter.ts';
 import { toMarkdown } from './markdown.ts';
+import { jcontentLink, unpublishedRows, type Unpublished } from './publication.ts';
 import { createStickyFetch } from './sticky-fetch.ts';
 
 const GITHUB_BANNER_NODE_NAME = 'github-banner';
@@ -123,6 +124,9 @@ try {
   const failures: string[] = [];
   let pushed = 0;
   let skipped = 0;
+  // Every push writes the content node, so a document pushed without
+  // "publish" always waits for an editor to publish it
+  const unpublished: Unpublished[] = [];
 
   while (files.length > 0) {
     const { file, attempts } = files.shift()!;
@@ -236,7 +240,21 @@ try {
         await ensureFirstChild(client, { parent: area, name: GITHUB_BANNER_NODE_NAME });
       }
 
-      core.info(`✅ Successfully processed "${file}".`);
+      if (publish) {
+        core.info(`✅ Pushed "${file}".`);
+      } else {
+        core.info(`✅ Pushed "${file}" - 📝 Needs publishing in the Academy.`);
+        unpublished.push({
+          file,
+          language,
+          // Editors publish the page, which holds the content
+          link: jcontentLink(
+            graphqlEndpoint.origin,
+            'page' in frontmatter ? frontmatter.page.$path : path,
+            language
+          ),
+        });
+      }
       pushed++;
     } catch (error) {
       if (error instanceof RetryableError && attempts + 1 < MAX_ATTEMPTS) {
@@ -262,6 +280,15 @@ try {
     `Processed ${total} markdown files: ${pushed} pushed, ` +
       `${skipped} skipped, ${failures.length} failed.`,
   );
+
+  if (unpublished.length > 0) {
+    core.info(`📝 ${unpublished.length} of ${pushed} pushed files need publishing in the Academy.`);
+    // In the job summary rather than the log, where links are clickable
+    await core.summary
+      .addHeading('📝 Needs publishing in the Academy', 3)
+      .addTable(unpublishedRows(unpublished))
+      .write();
+  }
 
   // core.error only writes an annotation; without this the job would be green
   // while nothing reached the Academy
