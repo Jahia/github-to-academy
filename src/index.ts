@@ -11,6 +11,7 @@ import {
   deleteIfTypeDiffers,
   ensureFirstChild,
   getCurrentUserName,
+  getPublicationStatus,
   RetryableError,
   upsertNode,
   withStamp,
@@ -18,7 +19,7 @@ import {
 import { githubBannerHtml } from './banner.ts';
 import { isAcademyFrontmatter } from './frontmatter.ts';
 import { toMarkdown } from './markdown.ts';
-import { jcontentLink, unpublishedRows, type Unpublished } from './publication.ts';
+import { jcontentLink, notLiveRows, type NotLive } from './publication.ts';
 import { createStickyFetch } from './sticky-fetch.ts';
 
 const GITHUB_BANNER_NODE_NAME = 'github-banner';
@@ -126,8 +127,8 @@ try {
   let pushed = 0;
   let unchanged = 0;
   let skipped = 0;
-  // A document written without "publish" waits for an editor to publish it
-  const unpublished: Unpublished[] = [];
+  // Documents whose content the live site does not show, after the push
+  const notLive: NotLive[] = [];
 
   while (files.length > 0) {
     const { file, attempts } = files.shift()!;
@@ -244,19 +245,29 @@ try {
         await ensureFirstChild(client, { parent: area, name: GITHUB_BANNER_NODE_NAME });
       }
 
-      if (!written) {
-        core.info(`⏭️ Unchanged "${file}".`);
-        unchanged++;
-        continue;
+      // Ask Jahia rather than trust "publish": an unchanged document may still
+      // wait for a publication, and Jahia never publishes a work-in-progress
+      // one. Only the content node counts, as the page holds other content,
+      // such as the banner. The content is pushed already: a failure to read
+      // its status does not fail the document.
+      let status: string | undefined;
+      let note = '';
+      try {
+        status = await getPublicationStatus(client, { path, language });
+        if (status !== 'PUBLISHED') note = ' - 📝 Not live in the Academy';
+      } catch (error) {
+        note = ` - ❔ Publication status unknown: ${(error as Error).message}`;
       }
 
-      if (publish) {
-        core.info(`✅ Pushed "${file}".`);
-      } else {
-        core.info(`✅ Pushed "${file}" - 📝 Needs publishing in the Academy.`);
-        unpublished.push({
+      core.info(`${written ? '✅ Pushed' : '⏭️ Unchanged'} "${file}"${note}.`);
+      if (written) pushed++;
+      else unchanged++;
+
+      if (status !== 'PUBLISHED') {
+        notLive.push({
           file,
           language,
+          status,
           // Editors publish the page, which holds the content
           link: jcontentLink(
             graphqlEndpoint.origin,
@@ -265,7 +276,6 @@ try {
           ),
         });
       }
-      pushed++;
     } catch (error) {
       if (error instanceof RetryableError && attempts + 1 < MAX_ATTEMPTS) {
         // Not an annotation: the retry, after the other files, usually succeeds
@@ -291,12 +301,14 @@ try {
       `${skipped} skipped, ${failures.length} failed.`,
   );
 
-  if (unpublished.length > 0) {
-    core.info(`📝 ${unpublished.length} of ${pushed} pushed files need publishing in the Academy.`);
+  if (notLive.length > 0) {
+    core.info(
+      `📝 ${notLive.length} of ${pushed + unchanged} documents are not live in the Academy.`
+    );
     // In the job summary rather than the log, where links are clickable
     await core.summary
-      .addHeading('📝 Needs publishing in the Academy', 3)
-      .addTable(unpublishedRows(unpublished))
+      .addHeading('📝 Not live in the Academy', 3)
+      .addTable(notLiveRows(notLive))
       .write();
   }
 

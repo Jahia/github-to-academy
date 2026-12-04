@@ -5,7 +5,14 @@ import { print } from 'graphql';
 import { VFile } from 'vfile';
 import { matter } from 'vfile-matter';
 
-import { isUnchanged, prepareProperties, RetryableError, upsertNode, withStamp } from './api.ts';
+import {
+  getPublicationStatus,
+  isUnchanged,
+  prepareProperties,
+  RetryableError,
+  upsertNode,
+  withStamp,
+} from './api.ts';
 
 /** Parses a frontmatter value the way the action really does, via vfile-matter. */
 const fromFrontmatter = (yaml: string) => {
@@ -353,4 +360,22 @@ test('overwrite protection lets an unchanged node be, but does not publish it', 
     /Refusing to update/,
   );
   assert.equal(publishing.mutations.length, 0);
+});
+
+// --- publication status -------------------------------------------------------
+
+test('publication status of a node', async () => {
+  const { client } = fakeClient({
+    data: { jcr: { nodeByPath: { aggregatedPublicationInfo: { publicationStatus: 'MODIFIED' } } } },
+  });
+
+  assert.equal(await getPublicationStatus(client, { path: PATH, language: 'en' }), 'MODIFIED');
+});
+
+test('publication status that cannot be read', async () => {
+  const failing = fakeClient({ error: new Error('Network down') });
+  await assert.rejects(getPublicationStatus(failing.client, { path: PATH, language: 'en' }), /Network down/);
+
+  const empty = fakeClient({ data: { jcr: { nodeByPath: null } } });
+  await assert.rejects(getPublicationStatus(empty.client, { path: PATH, language: 'en' }), /no publication status/);
 });

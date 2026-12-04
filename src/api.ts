@@ -263,6 +263,37 @@ export const upsertNode = async (
   }
 };
 
+/**
+ * The publication status of the node at `path` in `language`, a value of the
+ * `PublicationStatus` GraphQL enum: `PUBLISHED` when the live site shows what
+ * the edit workspace holds. Only the node itself counts, not its children.
+ */
+export const getPublicationStatus = async (
+  client: Client,
+  { path, language }: { path: string; language: string }
+) => {
+  const { data, error } = await client.query(
+    graphql(`
+      query ($path: String!, $language: String!) {
+        jcr {
+          nodeByPath(path: $path) {
+            aggregatedPublicationInfo(language: $language, subNodes: false, references: false) {
+              publicationStatus
+            }
+          }
+        }
+      }
+    `),
+    { path, language }
+  );
+
+  if (error) throw error;
+
+  const status = data?.jcr.nodeByPath?.aggregatedPublicationInfo.publicationStatus;
+  assert(status, `Node at path "${path}" has no publication status.`);
+  return status;
+};
+
 /** Deletes the node at `path` when it exists with a primary type other than `type`. */
 export const deleteIfTypeDiffers = async (
   client: Client,

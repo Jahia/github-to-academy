@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { jcontentLink, unpublishedRows } from './publication.ts';
+import { jcontentLink, notLiveRows } from './publication.ts';
 
 const origin = 'https://edit.jahia.com';
 
@@ -38,19 +38,21 @@ test('no jContent link outside a site', () => {
 });
 
 test('summary rows escape their cells', () => {
-  const [header, withLink, withoutLink] = unpublishedRows([
-    { file: 'docs/<b>.md', language: 'en', link: 'https://edit.jahia.com/a?b=1&c=2' },
+  const [header, withLink, withoutLink] = notLiveRows([
+    { file: 'docs/<b>.md', language: 'en', status: 'MODIFIED', link: 'https://edit.jahia.com/a?b=1&c=2' },
     { file: 'docs/other.md', language: 'fr' },
   ]);
 
   assert.deepEqual(
     header.map((cell) => typeof cell === 'object' && cell.data),
-    ['File', 'Language', 'Open in jContent']
+    ['File', 'Language', 'Status', 'Open in jContent']
   );
   assert.deepEqual(withLink, [
     '<code>docs/&lt;b&gt;.md</code>',
     'en',
+    'MODIFIED',
     '<a href="https://edit.jahia.com/a?b=1&amp;c=2">https://edit.jahia.com/a?b=1&amp;c=2</a>',
   ]);
-  assert.deepEqual(withoutLink, ['<code>docs/other.md</code>', 'fr', '-']);
+  // A status that could not be read, and a path outside a site
+  assert.deepEqual(withoutLink, ['<code>docs/other.md</code>', 'fr', 'unknown', '-']);
 });

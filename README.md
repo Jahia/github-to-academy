@@ -239,12 +239,21 @@ So pushing every file on every run is safe: only the documents whose markdown, f
 conversion changed are written. A change made in Jahia makes the values differ, so the next push
 overwrites it, or refuses to with `overwrite-protection`.
 
-### Documents pushed without publication
+### Documents that are not live
 
-A document with `publish: false` (or every document, when the `publish` input is `'false'`) is
-written to the edit workspace only, and waits for an editor to publish it. Its line in the log ends
-with `📝 Needs publishing in the Academy`, and the run's summary page lists these documents with a
-link to open each one in jContent, on the server set in `graphql-endpoint`.
+After pushing a document, the action asks Jahia for the publication status of its content node
+(not of its page, which also holds other content, such as the banner). When the live site does not
+show what the edit workspace holds, the line of the document in the log ends with
+`📝 Not live in the Academy`, and the run's summary page lists it with its status and a link to open
+it in jContent, on the server set in `graphql-endpoint`. This covers:
+
+- a document pushed with `publish: false`, in this run or in an earlier one that nobody published
+  since (`NOT_PUBLISHED` or `MODIFIED`);
+- a work-in-progress document (`j:workInProgressStatus: ALL_CONTENT`), which Jahia does not publish
+  even with `publish: true`.
+
+When the status cannot be read, the line ends with `❔ Publication status unknown`; the document
+does not fail, as its content is already pushed.
 
 ### Additional markdown transformations
 
