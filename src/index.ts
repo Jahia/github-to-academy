@@ -11,6 +11,7 @@ import { deleteIfTypeDiffers, ensureFirstChild, upsertNode } from './api.ts';
 import { githubBannerHtml } from './banner.ts';
 import { isAcademyFrontmatter } from './frontmatter.ts';
 import { toMarkdown } from './markdown.ts';
+import { createStickyFetch } from './sticky-fetch.ts';
 
 const GITHUB_BANNER_NODE_NAME = 'github-banner';
 
@@ -77,6 +78,9 @@ try {
     exchanges: [fetchExchange],
     // urql sends queries as GET by default; Jahia expects every request as POST
     preferGetMethod: false,
+    // The Academy is a cluster: stick to one server for the whole run so that
+    // freshly created nodes are visible to the requests that follow
+    fetch: createStickyFetch(),
     fetchOptions: {
       headers,
     },
