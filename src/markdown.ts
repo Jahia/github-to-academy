@@ -22,6 +22,27 @@ declare module 'vfile' {
   }
 }
 
+/**
+ * Rewrites the `href` of a link for Jahia:
+ * - un-escapes the `{mode}` and `{lang}` placeholders, which Jahia replaces;
+ * - appends ".html" to a CMS link that lacks it: Jahia refuses
+ *   "/cms/{mode}/{lang}/sites/academy/home/page" with "Invalid link", but
+ *   accepts "/cms/{mode}/{lang}/sites/academy/home/page.html". Other links,
+ *   and CMS links ending with "/", are kept.
+ */
+export const fixLink = (rawHref: string) => {
+  const href = rawHref.replaceAll('%7Bmode%7D', '{mode}').replaceAll('%7Blang%7D', '{lang}');
+
+  const [, path, suffix] = /^([^?#]*)(.*)$/s.exec(href)!;
+  if (!path.startsWith('/cms/{mode}/{lang}/')) return href;
+
+  // A dot in a parent folder (e.g. "/8.2/page") is not an extension
+  const lastSegment = path.slice(path.lastIndexOf('/') + 1);
+  if (lastSegment === '' || lastSegment.includes('.')) return href;
+
+  return `${path}.html${suffix}`;
+};
+
 const processor = unified()
   .use(remarkParse)
   .use(remarkFrontmatter)
@@ -98,11 +119,8 @@ const processor = unified()
         }
       }
 
-      // Fix link placeholders ({mode} and {lang})
       if (node.tagName === 'a' && typeof node.properties.href === 'string') {
-        node.properties.href = node.properties.href
-          .replaceAll('%7Bmode%7D', '{mode}')
-          .replaceAll('%7Blang%7D', '{lang}');
+        node.properties.href = fixLink(node.properties.href);
       }
 
       // Remove the ugly asymmetric margin in alert divs
