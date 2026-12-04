@@ -32,7 +32,46 @@ export const getCurrentUserName = async (client: Client) => {
   return data.currentUser.name;
 };
 
-/** Inserts or updates a node. */
+/**
+ * The comment at the top of a pushed body. It changes on every push, so it is
+ * left out when the action compares a body with the one stored in Jahia.
+ */
+const STAMP = /^<!-- Pushed at [^\n]* -->\n/;
+
+/** Prepends the stamp that says when and from where a body was pushed. */
+export const withStamp = (html: string, source: string) =>
+  `<!-- Pushed at ${new Date().toISOString()} from ${source} -->\n${html}`;
+
+type StoredProperty = { name: string; value?: string | null; values?: (string | null)[] | null };
+
+/**
+ * True when the node already holds every value and mixin the action would
+ * push. Jahia returns a richtext exactly as it was written, so a plain
+ * comparison works. A value Jahia normalizes, such as an explicit LONG
+ * "0123" read back as "123", only costs a write: it never hides a change.
+ */
+export const isUnchanged = (
+  properties: ReturnType<typeof prepareProperties>,
+  mixins: string[],
+  stored: { properties: readonly (StoredProperty | null)[]; mixins: readonly (string | undefined)[] }
+) =>
+  mixins.every((mixin) => stored.mixins.includes(mixin)) &&
+  properties.every(({ name, value, values }) => {
+    const current = stored.properties.find((property) => property?.name === name);
+    if (!current) return false;
+    if (values) return JSON.stringify(current.values) === JSON.stringify(values);
+    return (
+      typeof value === 'string' &&
+      typeof current.value === 'string' &&
+      current.value.replace(STAMP, '') === value.replace(STAMP, '')
+    );
+  });
+
+/**
+ * Inserts or updates a node, and returns whether it wrote it: an existing
+ * node that already holds the pushed values is not written, as any write
+ * marks it as modified, waiting for a publication.
+ */
 export const upsertNode = async (
   client: Client,
   {
@@ -56,14 +95,14 @@ export const upsertNode = async (
      */
     owner?: string;
   }
-) => {
+): Promise<boolean> => {
   const properties = prepareProperties(rawProperties, language);
 
   // Fetch the node to see if it exists, if it's of a compatible node type,
-  // and who changed it last
+  // who changed it last, and the values it holds
   const { data, error } = await client.query(
     graphql(`
-      query ($path: String!) {
+      query ($path: String!, $names: [String!]!, $language: String!) {
         jcr {
           nodeByPath(path: $path) {
             primaryNodeType {
@@ -72,11 +111,19 @@ export const upsertNode = async (
             lastModifiedBy: property(name: "jcr:lastModifiedBy") {
               value
             }
+            properties(names: $names, language: $language) {
+              name
+              value
+              values
+            }
+            mixinTypes {
+              name
+            }
           }
         }
       }
     `),
-    { path }
+    { path, names: properties.map(({ name }) => name), language }
   );
 
   if (error?.graphQLErrors.some(({ message }) => message.includes('PathNotFoundException'))) {
@@ -127,6 +174,7 @@ export const upsertNode = async (
     if (error) throw new RetryableError(error);
 
     // If the mutation was successful, consider the node created
+    return true;
   } else if (error) {
     // Re-throw all other errors
     throw new RetryableError(error);
@@ -141,9 +189,18 @@ export const upsertNode = async (
       `Node at path "${path}" has an unexpected node type.`
     );
 
+    const unchanged = isUnchanged(properties, mixins, {
+      properties: data.jcr.nodeByPath.properties ?? [],
+      mixins: data.jcr.nodeByPath.mixinTypes.map((mixin) => mixin?.name ?? undefined),
+    });
+
+    // Nothing to write and nothing to publish
+    if (unchanged && !publish) return false;
+
     // Someone else changed this node last: either an editor changed it in
     // Jahia, or a misconfigured path points at content this action never
-    // pushed. Either way, updating it would silently destroy their work.
+    // pushed. Either way, updating it would silently destroy their work, and
+    // publishing it, even unchanged, would put their work live.
     const lastModifiedBy = data.jcr.nodeByPath.lastModifiedBy?.value;
     if (owner !== undefined && lastModifiedBy !== owner) {
       throw new Error(
@@ -160,6 +217,7 @@ export const upsertNode = async (
           $path: String!
           $mixins: [String!]!
           $hasMixins: Boolean!
+          $write: Boolean!
           $properties: [InputJCRProperty!]!
           $publish: Boolean!
           $language: String!
@@ -174,7 +232,8 @@ export const upsertNode = async (
               addMixins(mixins: $mixins)
             }
           }
-          jcr {
+          # An unchanged node is only published
+          jcr @include(if: $write) {
             mutateNode(pathOrId: $path) {
               setPropertiesBatch(properties: $properties) {
                 __typename
@@ -188,10 +247,19 @@ export const upsertNode = async (
           }
         }
       `),
-      { path, mixins, hasMixins: mixins.length > 0, properties, publish, language }
+      {
+        path,
+        mixins,
+        hasMixins: !unchanged && mixins.length > 0,
+        write: !unchanged,
+        properties,
+        publish,
+        language,
+      }
     );
 
     if (error) throw new RetryableError(error);
+    return !unchanged;
   }
 };
 

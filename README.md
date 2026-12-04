@@ -227,10 +227,22 @@ push the action is their last contributor again, so the flag can be removed.
 
 New nodes are always created.
 
+### Unchanged documents
+
+Before writing a node, the action reads its values in Jahia. When they are the ones it would push,
+it writes nothing, because any write, even of the same values, marks a published node as modified.
+The `Pushed at` comment at the top of the body is left out of this comparison. The log shows
+`⏭️ Unchanged` for such a document. With `publish` on, an unchanged node is still published, which
+does nothing to a node that is already live.
+
+So pushing every file on every run is safe: only the documents whose markdown, frontmatter or
+conversion changed are written. A change made in Jahia makes the values differ, so the next push
+overwrites it, or refuses to with `overwrite-protection`.
+
 ### Documents pushed without publication
 
 A document with `publish: false` (or every document, when the `publish` input is `'false'`) is
-pushed to the edit workspace only, and waits for an editor to publish it. Its line in the log ends
+written to the edit workspace only, and waits for an editor to publish it. Its line in the log ends
 with `📝 Needs publishing in the Academy`, and the run's summary page lists these documents with a
 link to open each one in jContent, on the server set in `graphql-endpoint`.
 

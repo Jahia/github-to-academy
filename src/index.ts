@@ -13,6 +13,7 @@ import {
   getCurrentUserName,
   RetryableError,
   upsertNode,
+  withStamp,
 } from './api.ts';
 import { githubBannerHtml } from './banner.ts';
 import { isAcademyFrontmatter } from './frontmatter.ts';
@@ -123,9 +124,9 @@ try {
   // attempted, so one bad document does not hide the state of the others.
   const failures: string[] = [];
   let pushed = 0;
+  let unchanged = 0;
   let skipped = 0;
-  // Every push writes the content node, so a document pushed without
-  // "publish" always waits for an editor to publish it
+  // A document written without "publish" waits for an editor to publish it
   const unpublished: Unpublished[] = [];
 
   while (files.length > 0) {
@@ -144,19 +145,22 @@ try {
         continue;
       }
 
-      const html = `<!-- Pushed at ${new Date().toISOString()} from https://github.com/${
-        github.context.repo.owner
-      }/${github.context.repo.repo}/blob/${github.context.sha}/${file} -->\n${output}`;
+      const html = withStamp(
+        String(output),
+        `https://github.com/${github.context.repo.owner}/${github.context.repo.repo}/blob/${github.context.sha}/${file}`
+      );
 
       const frontmatter = FrontmatterSchema.parse(output.data.matter);
       const { language, publish, overwrite, content } = frontmatter;
       const owner = overwrite ? undefined : account;
+      // Whether the page or content node was written, rather than left as it was
+      let written = false;
 
       // If `page` is defined, we need to create/update the page first
       if ('page' in frontmatter) {
         const { $path, $type, $mixins, ...properties } = frontmatter.page;
 
-        await upsertNode(client, {
+        written = await upsertNode(client, {
           path: $path,
           type: $type,
           mixins: $mixins,
@@ -201,7 +205,7 @@ try {
       const { $path, $subpath, $type, $mixins, $body, ...properties } = content;
 
       // Update or create the content node
-      await upsertNode(client, {
+      written = (await upsertNode(client, {
         path,
         type: $type,
         mixins: $mixins,
@@ -209,7 +213,7 @@ try {
         publish,
         language,
         owner,
-      });
+      })) || written;
 
       // Optionally maintain the "github-banner" node as the first content of the
       // page, telling editors that this content is managed on GitHub
@@ -238,6 +242,12 @@ try {
         });
 
         await ensureFirstChild(client, { parent: area, name: GITHUB_BANNER_NODE_NAME });
+      }
+
+      if (!written) {
+        core.info(`⏭️ Unchanged "${file}".`);
+        unchanged++;
+        continue;
       }
 
       if (publish) {
@@ -277,7 +287,7 @@ try {
   }
 
   core.info(
-    `Processed ${total} markdown files: ${pushed} pushed, ` +
+    `Processed ${total} markdown files: ${pushed} pushed, ${unchanged} unchanged, ` +
       `${skipped} skipped, ${failures.length} failed.`,
   );
 

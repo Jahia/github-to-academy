@@ -5,7 +5,7 @@ import { print } from 'graphql';
 import { VFile } from 'vfile';
 import { matter } from 'vfile-matter';
 
-import { prepareProperties, RetryableError, upsertNode } from './api.ts';
+import { isUnchanged, prepareProperties, RetryableError, upsertNode, withStamp } from './api.ts';
 
 /** Parses a frontmatter value the way the action really does, via vfile-matter. */
 const fromFrontmatter = (yaml: string) => {
@@ -132,7 +132,25 @@ const fakeClient = (queryResult: unknown) => {
 };
 
 const NOT_FOUND = { error: { graphQLErrors: [{ message: 'PathNotFoundException: nope' }] } };
-const FOUND = { data: { jcr: { nodeByPath: { primaryNodeType: { name: 'jacademy:kbEntry' } } } } };
+/** An existing node, holding `properties` and `mixins`, last changed by `lastModifiedBy`. */
+const found = ({
+  properties = [] as { name: string; value?: string; values?: string[] }[],
+  mixins = [] as string[],
+  lastModifiedBy = 'jahia-ci@jahia.com',
+} = {}) => ({
+  data: {
+    jcr: {
+      nodeByPath: {
+        primaryNodeType: { name: 'jacademy:kbEntry' },
+        lastModifiedBy: { value: lastModifiedBy },
+        properties,
+        mixinTypes: mixins.map((name) => ({ name })),
+      },
+    },
+  },
+});
+
+const FOUND = found();
 
 test('creating a node passes the mixins to addNode', async () => {
   const { client, mutations } = fakeClient(NOT_FOUND);
@@ -190,17 +208,7 @@ test('updating a node without mixins does not call addMixins', async () => {
   assert.deepEqual(mutations[0].variables.mixins, []);
 });
 
-/** An existing node, last changed by `lastModifiedBy`. */
-const foundBy = (lastModifiedBy: string) => ({
-  data: {
-    jcr: {
-      nodeByPath: {
-        primaryNodeType: { name: 'jacademy:kbEntry' },
-        lastModifiedBy: { value: lastModifiedBy },
-      },
-    },
-  },
-});
+const foundBy = (lastModifiedBy: string) => found({ lastModifiedBy });
 
 const node = {
   path: PATH,
@@ -246,4 +254,103 @@ test('overwrite protection still creates a node that does not exist', async () =
   await upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' });
 
   assert.match(mutations[0].document, /addNode/);
+});
+
+// --- unchanged nodes ---------------------------------------------------------
+
+const body = (html: string) => withStamp(html, 'https://github.com/Jahia/academy-docs/blob/abc/a.md');
+const stored = (properties: { name: string; value?: string; values?: string[] }[], mixins: string[] = []) => ({
+  properties,
+  mixins,
+});
+
+test('a node holding the same values and mixins is unchanged', () => {
+  const properties = prepareProperties({ 'jcr:title': 'Title', tags: ['a', 'b'], hidden: false }, 'en');
+  assert.ok(
+    isUnchanged(properties, ['jmix:tagged'], stored(
+      [
+        { name: 'jcr:title', value: 'Title' },
+        { name: 'tags', values: ['a', 'b'] },
+        { name: 'hidden', value: 'false' },
+      ],
+      ['jmix:tagged', 'jmix:other'],
+    )),
+  );
+});
+
+test('the stamp of a body is left out of the comparison', () => {
+  const stamped = { name: 'text', value: '<!-- Pushed at 2026-01-01T00:00:00.000Z from x -->\n<p>Body</p>' };
+  assert.ok(isUnchanged(prepareProperties({ text: body('<p>Body</p>') }, 'en'), [], stored([stamped])));
+  assert.ok(!isUnchanged(prepareProperties({ text: body('<p>Other</p>') }, 'en'), [], stored([stamped])));
+});
+
+test('a node is changed when a value, a list or a mixin differs', () => {
+  const properties = prepareProperties({ 'jcr:title': 'Title', tags: ['a', 'b'] }, 'en');
+  const same = [
+    { name: 'jcr:title', value: 'Title' },
+    { name: 'tags', values: ['a', 'b'] },
+  ];
+  assert.ok(isUnchanged(properties, ['jmix:tagged'], stored(same, ['jmix:tagged'])));
+
+  // A different value, a missing property, a reordered list, a missing mixin
+  assert.ok(!isUnchanged(properties, [], stored([{ ...same[0], value: 'Old' }, same[1]])));
+  assert.ok(!isUnchanged(properties, [], stored([same[1]])));
+  assert.ok(!isUnchanged(properties, [], stored([same[0], { name: 'tags', values: ['b', 'a'] }])));
+  assert.ok(!isUnchanged(properties, ['jmix:tagged'], stored(same)));
+});
+
+test('a value Jahia normalizes counts as changed, never as unchanged', () => {
+  // Jahia reads an explicit LONG "0123" back as "123": a write, not a skip
+  const properties = prepareProperties({ n: { type: 'LONG', value: '0123' } }, 'en');
+  assert.ok(!isUnchanged(properties, [], stored([{ name: 'n', value: '123' }])));
+});
+
+const same = found({ properties: [{ name: 'jcr:title', value: 'Title' }] });
+
+test('an unchanged node is not written', async () => {
+  const { client, mutations } = fakeClient(same);
+
+  assert.equal(await upsertNode(client, node), false);
+  assert.equal(mutations.length, 0);
+});
+
+test('an unchanged node is only published', async () => {
+  const { client, mutations } = fakeClient(same);
+
+  assert.equal(await upsertNode(client, { ...node, mixins: ['jmix:tagged'], publish: true }), true);
+  // The mixin is missing, so this one is written
+  assert.equal(mutations[0].variables.write, true);
+
+  const { client: client2, mutations: mutations2 } = fakeClient(same);
+  assert.equal(await upsertNode(client2, { ...node, publish: true }), false);
+  assert.equal(mutations2.length, 1);
+  assert.deepEqual(
+    [mutations2[0].variables.write, mutations2[0].variables.hasMixins, mutations2[0].variables.publish],
+    [false, false, true],
+  );
+});
+
+test('a changed node is written, a missing one created', async () => {
+  const changed = fakeClient(found({ properties: [{ name: 'jcr:title', value: 'Old' }] }));
+  assert.equal(await upsertNode(changed.client, node), true);
+  assert.equal(changed.mutations[0].variables.write, true);
+
+  const missing = fakeClient(NOT_FOUND);
+  assert.equal(await upsertNode(missing.client, node), true);
+});
+
+test('overwrite protection lets an unchanged node be, but does not publish it', async () => {
+  const byEditor = found({ properties: [{ name: 'jcr:title', value: 'Title' }], lastModifiedBy: 'an-editor' });
+
+  // Nothing is written, so nothing of theirs is lost
+  const quiet = fakeClient(byEditor);
+  assert.equal(await upsertNode(quiet.client, { ...node, owner: 'jahia-ci@jahia.com' }), false);
+
+  // Publishing would put their other changes live
+  const publishing = fakeClient(byEditor);
+  await assert.rejects(
+    upsertNode(publishing.client, { ...node, publish: true, owner: 'jahia-ci@jahia.com' }),
+    /Refusing to update/,
+  );
+  assert.equal(publishing.mutations.length, 0);
 });
