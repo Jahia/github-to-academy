@@ -15,6 +15,12 @@ import { createStickyFetch } from './sticky-fetch.ts';
 
 const GITHUB_BANNER_NODE_NAME = 'github-banner';
 
+/**
+ * Maximum number of attempts per file. A file can fail because it links to a
+ * page that comes later in the batch: it is then retried after the others.
+ */
+const MAX_ATTEMPTS = 3;
+
 const defaultPublish = core.getInput('publish') !== 'false';
 const defaultLanguage = core.getInput('language') || 'en';
 const defaultGithubBanner = core.getInput('github-banner') !== 'false';
@@ -88,12 +94,13 @@ try {
 
   // Patterns may overlap, and a file pushed twice in one run would be a wasted
   // write and a confusing count
-  const files = [...new Set(fs.globSync(patterns))].sort();
+  const files = [...new Set(fs.globSync(patterns))].sort().map((file) => ({ file, attempts: 0 }));
+  const total = files.length;
 
   core.info(
     `Found ${files.length} markdown files from ${
       patterns.length === 1 ? `glob: "${patterns[0]}"` : `${patterns.length} patterns`
-    }.`
+    }.`,
   );
 
   // A file that cannot be pushed must fail the job. Every file is still
@@ -102,7 +109,9 @@ try {
   let pushed = 0;
   let skipped = 0;
 
-  for (const file of files) {
+  while (files.length > 0) {
+    const { file, attempts } = files.shift()!;
+    let worthRetrying = false;
     try {
       const input = await read(file, { encoding: 'utf8' });
 
@@ -123,6 +132,8 @@ try {
 
       const frontmatter = FrontmatterSchema.parse(output.data.matter);
       const { language, publish, content } = frontmatter;
+
+      worthRetrying = true;
 
       // If `page` is defined, we need to create/update the page first
       if ('page' in frontmatter) {
@@ -213,24 +224,38 @@ try {
       core.info(`✅ Successfully processed "${file}".`);
       pushed++;
     } catch (error) {
-      core.startGroup(`❌ Failed to process "${file}".`);
-      core.error(inspect(error));
-      core.endGroup();
-      failures.push(file);
+      // Only the push to the Academy may succeed on a retry; a broken
+      // frontmatter or markdown fails the same way every time
+      if (worthRetrying && attempts + 1 < MAX_ATTEMPTS) {
+        // Not an annotation: the retry, after the other files, usually succeeds
+        core.startGroup(`⚠️ Failed to process "${file}", will retry.`);
+        core.info(inspect(error));
+        core.endGroup();
+        files.push({ file, attempts: attempts + 1 });
+      } else {
+        core.startGroup(
+          attempts > 0
+            ? `❌ Failed to process "${file}" after ${attempts + 1} attempts.`
+            : `❌ Failed to process "${file}".`,
+        );
+        core.error(inspect(error));
+        core.endGroup();
+        failures.push(file);
+      }
     }
   }
 
   core.info(
-    `Processed ${files.length} markdown files: ${pushed} pushed, ` +
-      `${skipped} skipped, ${failures.length} failed.`
+    `Processed ${total} markdown files: ${pushed} pushed, ` +
+      `${skipped} skipped, ${failures.length} failed.`,
   );
 
   // core.error only writes an annotation; without this the job would be green
   // while nothing reached the Academy
   if (failures.length > 0)
     core.setFailed(
-      `${failures.length} of ${files.length} markdown files could not be pushed ` +
-        `to the Academy: ${failures.join(', ')}. See the grouped errors above.`
+      `${failures.length} of ${total} markdown files could not be pushed ` +
+        `to the Academy: ${failures.join(', ')}. See the grouped errors above.`,
     );
 } catch (error) {
   core.setFailed((error as Error).message);
