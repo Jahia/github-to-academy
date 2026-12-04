@@ -158,6 +158,9 @@ publish: false
 
 # Enforce or prevent the GitHub banner for individual pages (see below)
 githubBanner: false
+
+# Update the nodes even if someone else changed them last (see "Protecting changes made in Jahia")
+overwrite: true
 ---
 ```
 
@@ -196,6 +199,33 @@ so Jahia never publishes it: it is only visible to editors.
 
 The flag can be overridden for one specific document with the `githubBanner` top-level
 frontmatter property.
+
+### Protecting changes made in Jahia
+
+By default, every push overwrites the page and content nodes of a document, whoever changed them
+last. Set the `overwrite-protection` input to `'true'` to refuse instead:
+
+```yaml
+- uses: Jahia/github-to-academy@v1
+  with:
+    files: docs/**/*.md
+    graphql-endpoint: ${{ secrets.ACADEMY_ENDPOINT }}
+    graphql-authorization: ${{ secrets.ACADEMY_AUTHORIZATION }}
+    overwrite-protection: 'true'
+```
+
+The action then only updates an existing node when its last contributor (`jcr:lastModifiedBy`) is
+the account the action is authenticated as. Otherwise the document fails, without retry, and the
+other documents are still pushed. This happens when:
+
+- an editor changed the content in Jahia since the last push: bring their changes into the
+  markdown file first;
+- the `$path` of a document points at content that was never pushed from GitHub.
+
+To update the nodes anyway, add `overwrite: true` to the frontmatter of the document. After that
+push the action is their last contributor again, so the flag can be removed.
+
+New nodes are always created.
 
 ### Additional markdown transformations
 

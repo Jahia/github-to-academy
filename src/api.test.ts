@@ -5,7 +5,7 @@ import { print } from 'graphql';
 import { VFile } from 'vfile';
 import { matter } from 'vfile-matter';
 
-import { prepareProperties, upsertNode } from './api.ts';
+import { prepareProperties, RetryableError, upsertNode } from './api.ts';
 
 /** Parses a frontmatter value the way the action really does, via vfile-matter. */
 const fromFrontmatter = (yaml: string) => {
@@ -188,4 +188,62 @@ test('updating a node without mixins does not call addMixins', async () => {
   // Existing users set no mixins; they must not start depending on addMixins
   assert.equal(mutations[0].variables.hasMixins, false);
   assert.deepEqual(mutations[0].variables.mixins, []);
+});
+
+/** An existing node, last changed by `lastModifiedBy`. */
+const foundBy = (lastModifiedBy: string) => ({
+  data: {
+    jcr: {
+      nodeByPath: {
+        primaryNodeType: { name: 'jacademy:kbEntry' },
+        lastModifiedBy: { value: lastModifiedBy },
+      },
+    },
+  },
+});
+
+const node = {
+  path: PATH,
+  type: 'jacademy:kbEntry',
+  properties: { 'jcr:title': 'Title' },
+  language: 'en',
+  publish: false,
+};
+
+test('overwrite protection updates a node the action changed last', async () => {
+  const { client, mutations } = fakeClient(foundBy('jahia-ci@jahia.com'));
+
+  await upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' });
+
+  assert.equal(mutations.length, 1);
+});
+
+test('overwrite protection refuses a node someone else changed last', async () => {
+  const { client, mutations } = fakeClient(foundBy('an-editor'));
+
+  await assert.rejects(
+    upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' }),
+    (error) =>
+      error instanceof Error &&
+      !(error instanceof RetryableError) &&
+      error.message.includes('"an-editor"') &&
+      error.message.includes('overwrite: true'),
+  );
+  assert.equal(mutations.length, 0);
+});
+
+test('without an owner, a node someone else changed last is updated', async () => {
+  const { client, mutations } = fakeClient(foundBy('an-editor'));
+
+  await upsertNode(client, node);
+
+  assert.equal(mutations.length, 1);
+});
+
+test('overwrite protection still creates a node that does not exist', async () => {
+  const { client, mutations } = fakeClient(NOT_FOUND);
+
+  await upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' });
+
+  assert.match(mutations[0].document, /addNode/);
 });

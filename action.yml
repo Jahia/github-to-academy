@@ -47,3 +47,12 @@ inputs:
       node is kept Work In Progress so it is never published to the live site. Defaults to "true".'
     required: false
     default: 'true'
+
+  overwrite-protection:
+    description:
+      'When "true", the action refuses to update a page or content node that was last changed by
+      another account than its own (for instance by an editor in Jahia), so those changes are not
+      lost. A document can still overwrite it with "overwrite: true" in its frontmatter. Defaults
+      to "false".'
+    required: false
+    default: 'false'

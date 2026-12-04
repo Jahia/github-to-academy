@@ -7,7 +7,13 @@ import { resolve } from 'node:path/posix';
 import { inspect } from 'node:util';
 import { read } from 'to-vfile';
 import * as z from 'zod';
-import { deleteIfTypeDiffers, ensureFirstChild, upsertNode } from './api.ts';
+import {
+  deleteIfTypeDiffers,
+  ensureFirstChild,
+  getCurrentUserName,
+  RetryableError,
+  upsertNode,
+} from './api.ts';
 import { githubBannerHtml } from './banner.ts';
 import { isAcademyFrontmatter } from './frontmatter.ts';
 import { toMarkdown } from './markdown.ts';
@@ -24,6 +30,7 @@ const MAX_ATTEMPTS = 3;
 const defaultPublish = core.getInput('publish') !== 'false';
 const defaultLanguage = core.getInput('language') || 'en';
 const defaultGithubBanner = core.getInput('github-banner') !== 'false';
+const overwriteProtection = core.getInput('overwrite-protection') === 'true';
 
 /** Schema to parse the frontmatter in single content node mode. */
 const ContentSchema = z.object({
@@ -58,6 +65,9 @@ const FrontmatterSchema = z
     language: z.string().optional().default(defaultLanguage),
     publish: z.boolean().optional().default(defaultPublish),
     githubBanner: z.boolean().optional().default(defaultGithubBanner),
+    // Per document only: overwriting content changed in Jahia must be a
+    // deliberate decision, made for one document at a time
+    overwrite: z.boolean().optional().default(false),
   })
   .and(ContentSchema.or(PageAndContentSchema));
 
@@ -92,6 +102,11 @@ try {
     },
   });
 
+  // With overwrite protection, a node may only be updated when this account
+  // changed it last
+  const account = overwriteProtection ? await getCurrentUserName(client) : undefined;
+  if (account) core.info(`🔒 Overwrite protection is on, pushing as "${account}".`);
+
   // Patterns may overlap, and a file pushed twice in one run would be a wasted
   // write and a confusing count
   const files = [...new Set(fs.globSync(patterns))].sort().map((file) => ({ file, attempts: 0 }));
@@ -111,7 +126,6 @@ try {
 
   while (files.length > 0) {
     const { file, attempts } = files.shift()!;
-    let worthRetrying = false;
     try {
       const input = await read(file, { encoding: 'utf8' });
 
@@ -131,9 +145,8 @@ try {
       }/${github.context.repo.repo}/blob/${github.context.sha}/${file} -->\n${output}`;
 
       const frontmatter = FrontmatterSchema.parse(output.data.matter);
-      const { language, publish, content } = frontmatter;
-
-      worthRetrying = true;
+      const { language, publish, overwrite, content } = frontmatter;
+      const owner = overwrite ? undefined : account;
 
       // If `page` is defined, we need to create/update the page first
       if ('page' in frontmatter) {
@@ -146,6 +159,7 @@ try {
           properties,
           language,
           publish,
+          owner,
         });
 
         // Render the page in edit mode to trigger area creation
@@ -172,7 +186,7 @@ try {
           { path: $path, language }
         );
 
-        if (response.error) throw response.error;
+        if (response.error) throw new RetryableError(response.error);
       }
 
       const path =
@@ -190,6 +204,7 @@ try {
         properties: { ...properties, [$body]: html },
         publish,
         language,
+        owner,
       });
 
       // Optionally maintain the "github-banner" node as the first content of the
@@ -224,9 +239,7 @@ try {
       core.info(`✅ Successfully processed "${file}".`);
       pushed++;
     } catch (error) {
-      // Only the push to the Academy may succeed on a retry; a broken
-      // frontmatter or markdown fails the same way every time
-      if (worthRetrying && attempts + 1 < MAX_ATTEMPTS) {
+      if (error instanceof RetryableError && attempts + 1 < MAX_ATTEMPTS) {
         // Not an annotation: the retry, after the other files, usually succeeds
         core.startGroup(`⚠️ Failed to process "${file}", will retry.`);
         core.info(inspect(error));

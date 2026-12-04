@@ -3,6 +3,35 @@ import { graphql } from 'gql.tada';
 import assert from 'node:assert/strict';
 import { basename, dirname } from 'node:path/posix';
 
+/**
+ * An error from the Academy or the network, which may go away on a retry: a
+ * link to a page pushed later in the batch, a cluster sync delay... Any other
+ * error, such as a broken frontmatter, fails the same way every time.
+ */
+export class RetryableError extends Error {
+  name = 'RetryableError';
+  constructor(cause: Error) {
+    super(cause.message, { cause });
+  }
+}
+
+/** Name of the account the action is authenticated as. */
+export const getCurrentUserName = async (client: Client) => {
+  const { data, error } = await client.query(
+    graphql(`
+      query {
+        currentUser {
+          name
+        }
+      }
+    `),
+    {}
+  );
+  if (error) throw new RetryableError(error);
+  assert(data?.currentUser?.name, 'Cannot read the name of the account the action uses.');
+  return data.currentUser.name;
+};
+
 /** Inserts or updates a node. */
 export const upsertNode = async (
   client: Client,
@@ -13,6 +42,7 @@ export const upsertNode = async (
     properties: rawProperties,
     language,
     publish,
+    owner,
   }: {
     path: string;
     type: string;
@@ -20,11 +50,17 @@ export const upsertNode = async (
     properties: Record<string, unknown>;
     language: string;
     publish: boolean;
+    /**
+     * When set, refuse to update an existing node whose last contributor
+     * (`jcr:lastModifiedBy`) is not this account: someone changed it in Jahia.
+     */
+    owner?: string;
   }
 ) => {
   const properties = prepareProperties(rawProperties, language);
 
-  // Fetch the node to see if it exists and if it's of a compatible node type
+  // Fetch the node to see if it exists, if it's of a compatible node type,
+  // and who changed it last
   const { data, error } = await client.query(
     graphql(`
       query ($path: String!) {
@@ -32,6 +68,9 @@ export const upsertNode = async (
           nodeByPath(path: $path) {
             primaryNodeType {
               name
+            }
+            lastModifiedBy: property(name: "jcr:lastModifiedBy") {
+              value
             }
           }
         }
@@ -85,12 +124,12 @@ export const upsertNode = async (
         language,
       }
     );
-    if (error) throw error;
+    if (error) throw new RetryableError(error);
 
     // If the mutation was successful, consider the node created
   } else if (error) {
     // Re-throw all other errors
-    throw error;
+    throw new RetryableError(error);
   } else {
     assert(
       data?.jcr.nodeByPath?.primaryNodeType.name,
@@ -101,6 +140,18 @@ export const upsertNode = async (
       type,
       `Node at path "${path}" has an unexpected node type.`
     );
+
+    // Someone else changed this node last: either an editor changed it in
+    // Jahia, or a misconfigured path points at content this action never
+    // pushed. Either way, updating it would silently destroy their work.
+    const lastModifiedBy = data.jcr.nodeByPath.lastModifiedBy?.value;
+    if (owner !== undefined && lastModifiedBy !== owner) {
+      throw new Error(
+        `Refusing to update "${path}": it was last changed by "${lastModifiedBy}", ` +
+          `not by this action ("${owner}"). Bring their changes into the markdown file, ` +
+          'then add "overwrite: true" to its frontmatter for one push.'
+      );
+    }
 
     // At this point, the node exists, update it
     const { error } = await client.mutation(
@@ -140,7 +191,7 @@ export const upsertNode = async (
       { path, mixins, hasMixins: mixins.length > 0, properties, publish, language }
     );
 
-    if (error) throw error;
+    if (error) throw new RetryableError(error);
   }
 };
 
@@ -168,7 +219,7 @@ export const deleteIfTypeDiffers = async (
   if (error?.graphQLErrors.some(({ message }) => message.includes('PathNotFoundException'))) {
     return;
   }
-  if (error) throw error;
+  if (error) throw new RetryableError(error);
 
   const currentType = data?.jcr.nodeByPath?.primaryNodeType.name;
   if (!currentType || currentType === type) return;
@@ -184,7 +235,7 @@ export const deleteIfTypeDiffers = async (
     { path }
   );
 
-  if (result.error) throw result.error;
+  if (result.error) throw new RetryableError(result.error);
 };
 
 /**
@@ -212,7 +263,7 @@ export const ensureFirstChild = async (
     { path: parent }
   );
 
-  if (error) throw error;
+  if (error) throw new RetryableError(error);
 
   const names = data?.jcr.nodeByPath?.children?.nodes?.map((node) => node?.name) ?? [];
   assert(names.includes(name), `Node "${name}" not found under "${parent}".`);
@@ -233,7 +284,7 @@ export const ensureFirstChild = async (
     { path: parent, names: [name] }
   );
 
-  if (result.error) throw result.error;
+  if (result.error) throw new RetryableError(result.error);
 };
 
 /** JCR property types, as the `JCRPropertyType` GraphQL enum spells them. */
