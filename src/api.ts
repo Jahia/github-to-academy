@@ -90,8 +90,9 @@ export const upsertNode = async (
     language: string;
     publish: boolean;
     /**
-     * When set, refuse to update an existing node whose last contributor
-     * (`jcr:lastModifiedBy`) is not this account: someone changed it in Jahia.
+     * When set, refuse to update an existing node whose last contributor is
+     * not this account: someone changed it in Jahia. The last contributor is
+     * `jcr:lastModifiedBy`, or `jcr:createdBy` while that is empty.
      */
     owner?: string;
   }
@@ -109,6 +110,9 @@ export const upsertNode = async (
               name
             }
             lastModifiedBy: property(name: "jcr:lastModifiedBy") {
+              value
+            }
+            createdBy: property(name: "jcr:createdBy") {
               value
             }
             properties(names: $names, language: $language) {
@@ -201,10 +205,21 @@ export const upsertNode = async (
     // Jahia, or a misconfigured path points at content this action never
     // pushed. Either way, updating it would silently destroy their work, and
     // publishing it, even unchanged, would put their work live.
+    // Jahia leaves jcr:lastModifiedBy empty on a node that addNode created,
+    // until the node is first changed: its last contributor is then the
+    // account that created it. Without that fallback, the first update of
+    // every node this action created would be refused.
     const lastModifiedBy = data.jcr.nodeByPath.lastModifiedBy?.value;
-    if (owner !== undefined && lastModifiedBy !== owner) {
+    const createdBy = data.jcr.nodeByPath.createdBy?.value;
+    const contributor = lastModifiedBy || createdBy;
+    if (owner !== undefined && contributor !== owner) {
+      const changedBy = lastModifiedBy
+        ? `it was last changed by "${lastModifiedBy}"`
+        : createdBy
+          ? `it was created by "${createdBy}" and not changed since`
+          : 'it has no known contributor';
       throw new Error(
-        `Refusing to update "${path}": it was last changed by "${lastModifiedBy}", ` +
+        `Refusing to update "${path}": ${changedBy}, ` +
           `not by this action ("${owner}"). Bring their changes into the markdown file, ` +
           'then add "overwrite: true" to its frontmatter for one push.'
       );

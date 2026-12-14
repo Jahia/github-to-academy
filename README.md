@@ -214,8 +214,10 @@ last. Set the `overwrite-protection` input to `'true'` to refuse instead:
     overwrite-protection: 'true'
 ```
 
-The action then only updates an existing node when its last contributor (`jcr:lastModifiedBy`) is
-the account the action is authenticated as. Otherwise the document fails, without retry, and the
+The action then only updates an existing node when its last contributor is the account the action
+is authenticated as. The last contributor is `jcr:lastModifiedBy`. Jahia leaves that property empty
+on a node the action has just created, until the node is first changed, so the action then reads
+`jcr:createdBy` instead. Otherwise the document fails, without retry, and the
 other documents are still pushed. This happens when:
 
 - an editor changed the content in Jahia since the last push: bring their changes into the
