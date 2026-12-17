@@ -48,7 +48,8 @@ content:
   # set, so a property a mixin defines can be set in the same push.
   $mixins: ['jmix:keywords']
   # The name of the prop that holds the HTML content,
-  # defaults to "textContent" if unset, mandatory for custom node types
+  # defaults to "textContent" if unset, mandatory for custom node types.
+  # false: the node gets the properties below only, and the markdown is ignored
   $body: text
   # All non $-prefixed properties will be passed as-is to create/update the node
   # Note that mandatory properties must be set
@@ -63,6 +64,23 @@ This file will be converted to HTML and pushed to the `text` property of the big
 A file whose frontmatter has neither a `content` nor a `page` block is skipped, and so is a file with no
 frontmatter: a `docs/` folder can hold documents that are not for the Academy, such as Architecture Decision
 Records, whose frontmatter carries their own `status` and `date`.
+```
+
+A node made only of structured values, with no rich text, takes `$body: false`. The file then needs no
+markdown body, and the action writes the frontmatter properties only. academy-docs uses this to push its
+security advisories to the Jahia Store as `jnt:forgeSecurityAdvisory` nodes:
+
+```md
+---
+content:
+  $path: /sites/<store-site>/contents/security-advisories/jsa-2026-0036
+  $type: jnt:forgeSecurityAdvisory
+  $body: false
+  advisoryId: JSA-2026-0036
+  severity: medium
+  cvss: { type: DOUBLE, value: '6.0' }
+  fixedIn: ['jahia-core@8.2.3.7']
+---
 ```
 
 In the specific case of the academy, we usually want to map one markdown file to one academy page, which requires creating/updating many nodes at once. For now, the action supports creating one parent node (usually the page) for the content node (that usually lives in an area).
