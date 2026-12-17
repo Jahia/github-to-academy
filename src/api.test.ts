@@ -139,17 +139,22 @@ const fakeClient = (queryResult: unknown) => {
 };
 
 const NOT_FOUND = { error: { graphQLErrors: [{ message: 'PathNotFoundException: nope' }] } };
-/** An existing node, holding `properties` and `mixins`, last changed by `lastModifiedBy`. */
+/**
+ * An existing node, holding `properties` and `mixins`, created by `createdBy`
+ * and last changed by `lastModifiedBy`.
+ */
 const found = ({
   properties = [] as { name: string; value?: string; values?: string[] }[],
   mixins = [] as string[],
-  lastModifiedBy = 'jahia-ci@jahia.com',
+  lastModifiedBy = 'jahia-ci@jahia.com' as string | null,
+  createdBy = undefined as string | undefined,
 } = {}) => ({
   data: {
     jcr: {
       nodeByPath: {
         primaryNodeType: { name: 'jacademy:kbEntry' },
-        lastModifiedBy: { value: lastModifiedBy },
+        lastModifiedBy: lastModifiedBy === null ? null : { value: lastModifiedBy },
+        createdBy: createdBy === undefined ? null : { value: createdBy },
         properties,
         mixinTypes: mixins.map((name) => ({ name })),
       },
@@ -245,6 +250,62 @@ test('overwrite protection refuses a node someone else changed last', async () =
       error.message.includes('overwrite: true'),
   );
   assert.equal(mutations.length, 0);
+});
+
+test('overwrite protection updates a node the action created and nobody changed since', async () => {
+  // Jahia leaves jcr:lastModifiedBy empty on a node that addNode created,
+  // until the node is first changed
+  const { client, mutations } = fakeClient(found({ lastModifiedBy: '', createdBy: 'jahia-ci@jahia.com' }));
+
+  await upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' });
+
+  assert.equal(mutations.length, 1);
+});
+
+test('overwrite protection refuses a node someone else created and nobody changed since', async () => {
+  const { client, mutations } = fakeClient(found({ lastModifiedBy: '', createdBy: 'an-editor' }));
+
+  await assert.rejects(
+    upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' }),
+    (error) =>
+      error instanceof Error &&
+      !(error instanceof RetryableError) &&
+      error.message.includes('created by "an-editor"') &&
+      error.message.includes('overwrite: true'),
+  );
+  assert.equal(mutations.length, 0);
+});
+
+test('overwrite protection reads jcr:createdBy when jcr:lastModifiedBy is missing', async () => {
+  const { client, mutations } = fakeClient(found({ lastModifiedBy: null, createdBy: 'jahia-ci@jahia.com' }));
+
+  await upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' });
+
+  assert.equal(mutations.length, 1);
+});
+
+test('overwrite protection refuses a node an editor changed, even one the action created', async () => {
+  const { client, mutations } = fakeClient(found({ lastModifiedBy: 'an-editor', createdBy: 'jahia-ci@jahia.com' }));
+
+  await assert.rejects(upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' }), /last changed by "an-editor"/);
+  assert.equal(mutations.length, 0);
+});
+
+test('overwrite protection updates a node the action changed last, whoever created it', async () => {
+  const { client, mutations } = fakeClient(found({ lastModifiedBy: 'jahia-ci@jahia.com', createdBy: 'an-editor' }));
+
+  await upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' });
+
+  assert.equal(mutations.length, 1);
+});
+
+test('overwrite protection refuses a node with no known contributor', async () => {
+  for (const unknown of [found({ lastModifiedBy: '' }), found({ lastModifiedBy: null, createdBy: '' })]) {
+    const { client, mutations } = fakeClient(unknown);
+
+    await assert.rejects(upsertNode(client, { ...node, owner: 'jahia-ci@jahia.com' }), /it has no known contributor/);
+    assert.equal(mutations.length, 0);
+  }
 });
 
 test('without an owner, a node someone else changed last is updated', async () => {
