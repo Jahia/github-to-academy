@@ -17,6 +17,7 @@ import {
   withStamp,
 } from './api.ts';
 import { githubBannerHtml } from './banner.ts';
+import { contentProperties } from './body.ts';
 import { isAcademyFrontmatter } from './frontmatter.ts';
 import { toMarkdown } from './markdown.ts';
 import { jcontentLink, notLiveRows, type NotLive } from './publication.ts';
@@ -43,7 +44,8 @@ const ContentSchema = z.object({
     // Let's keep it dumb for now
     $type: z.string().default('jacademy:textContent'),
     $mixins: z.array(z.string()).default([]),
-    $body: z.string().default('textContent'),
+    // `false`: the node gets the frontmatter properties only, not the markdown
+    $body: z.union([z.string(), z.literal(false)]).default('textContent'),
   }),
 });
 
@@ -58,7 +60,8 @@ const PageAndContentSchema = z.object({
     $subpath: z.string(),
     $type: z.string().default('jacademy:textContent'),
     $mixins: z.array(z.string()).default([]),
-    $body: z.string().default('textContent'),
+    // `false`: the node gets the frontmatter properties only, not the markdown
+    $body: z.union([z.string(), z.literal(false)]).default('textContent'),
   }),
 });
 
@@ -210,7 +213,7 @@ try {
         path,
         type: $type,
         mixins: $mixins,
-        properties: { ...properties, [$body]: html },
+        properties: contentProperties(properties, $body, html),
         publish,
         language,
         owner,
